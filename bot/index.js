@@ -1,12 +1,16 @@
 const { Client, GatewayIntentBits, AttachmentBuilder } = require("discord.js");
-const { createCanvas, loadImage, GlobalFonts } = require("@napi-rs/canvas");
+const { createCanvas, loadImage } = require("@napi-rs/canvas");
 const https = require("https");
+const http = require("http");
 const fs = require("fs");
 const path = require("path");
 
+// ── Config ────────────────────────────────────────────────────────────────────
 let token, prefix;
 try {
-  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "config.json"), "utf8"));
+  const config = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "config.json"), "utf8")
+  );
   token = process.env.DISCORD_TOKEN || config.token;
   prefix = process.env.PREFIX || config.prefix || "+";
 } catch {
@@ -15,10 +19,13 @@ try {
 }
 
 if (!token || token === "YOUR_BOT_TOKEN_HERE") {
-  console.error("ERROR: No bot token found. Set DISCORD_TOKEN env var or put your token in config.json");
+  console.error(
+    "ERROR: No bot token. Set DISCORD_TOKEN env var or update config.json"
+  );
   process.exit(1);
 }
 
+// ── Discord client ────────────────────────────────────────────────────────────
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -28,32 +35,26 @@ const client = new Client({
   ],
 });
 
-async function fetchImageBuffer(url) {
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function fetchImageBuffer(url) {
   return new Promise((resolve, reject) => {
-    https.get(url, (res) => {
+    const mod = url.startsWith("https") ? https : http;
+    const req = mod.get(url, (res) => {
+      // Follow a single redirect
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        return fetchImageBuffer(res.headers.location).then(resolve).catch(reject);
+      }
       const chunks = [];
-      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("data", (c) => chunks.push(c));
       res.on("end", () => resolve(Buffer.concat(chunks)));
       res.on("error", reject);
-    }).on("error", reject);
+    });
+    req.on("error", reject);
+    req.setTimeout(8000, () => { req.destroy(); reject(new Error("timeout")); });
   });
 }
 
-function roundedRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
-  ctx.closePath();
-}
-
-function drawCircularImage(ctx, img, x, y, size) {
+function drawCircle(ctx, img, x, y, size) {
   ctx.save();
   ctx.beginPath();
   ctx.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
@@ -63,182 +64,160 @@ function drawCircularImage(ctx, img, x, y, size) {
   ctx.restore();
 }
 
-function drawGiftBox(ctx, x, y, isBoost) {
-  const boxW = 90;
-  const boxH = 90;
-  const accent = isBoost ? "#ff73fa" : "#7289da";
-  const ribbonColor = isBoost ? "#f47fff" : "#5865f2";
-
-  ctx.fillStyle = "#2a2a40";
-  roundedRect(ctx, x, y, boxW, boxH, 6);
-  ctx.fill();
-
-  ctx.fillStyle = accent;
-  ctx.fillRect(x, y + 35, boxW, 18);
-
-  ctx.fillStyle = ribbonColor;
-  ctx.fillRect(x + 38, y, 14, boxH);
-
-  ctx.fillStyle = ribbonColor;
-  roundedRect(ctx, x + 25, y + 4, 20, 16, 8);
-  ctx.fill();
-  roundedRect(ctx, x + 45, y + 4, 20, 16, 8);
-  ctx.fill();
-
-  ctx.fillStyle = "#fff";
-  ctx.font = "bold 28px sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText("🎁", x + boxW / 2, y + boxH - 12);
-  ctx.textAlign = "left";
-
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 2;
-  roundedRect(ctx, x, y, boxW, boxH, 6);
-  ctx.stroke();
+function getTimestamp() {
+  const now = new Date();
+  let h = now.getHours();
+  const m = String(now.getMinutes()).padStart(2, "0");
+  const ampm = h >= 12 ? "PM" : "AM";
+  h = h % 12 || 12;
+  return `Today at ${h}:${m} ${ampm}`;
 }
 
-async function generateNitroImage(avatarUrl, username, text, isBoost) {
-  const W = 520;
-  const H = 200;
-  const canvas = createCanvas(W, H);
-  const ctx = canvas.getContext("2d");
-
-  ctx.fillStyle = "#2f3136";
-  roundedRect(ctx, 0, 0, W, H, 8);
-  ctx.fill();
-
-  ctx.fillStyle = "#36393f";
-  roundedRect(ctx, 8, 8, W - 16, H - 16, 6);
-  ctx.fill();
-
-  const accentLeft = isBoost ? "#ff73fa" : "#5865f2";
-  ctx.fillStyle = accentLeft;
-  ctx.fillRect(8, 8, 4, H - 16);
-
-  let avatarImg = null;
-  try {
-    const buf = await fetchImageBuffer(avatarUrl + "?size=64");
-    avatarImg = await loadImage(buf);
-  } catch {
+async function tryLoadAvatar(url) {
+  for (const size of ["?size=64", "?size=128", ""]) {
     try {
-      const buf = await fetchImageBuffer(avatarUrl);
-      avatarImg = await loadImage(buf);
-    } catch {
-      avatarImg = null;
-    }
+      const buf = await fetchImageBuffer(url + size);
+      return await loadImage(buf);
+    } catch { /* try next */ }
+  }
+  return null;
+}
+
+// ── Template positions (measured from 647×280 template.png) ──────────────────
+//
+//  TOP ROW  (command sender — covers y=5..62)
+//    Avatar   : x=13, y=18, size=34 (circular)
+//    Name     : x=56, y=30  (bold, member color)
+//    Timestamp: x=56 + nameWidth + 6, y=29  (#72767d)
+//    Cmd text : x=56, y=47  (#dcddde)
+//    Red line : y=63, h=2   (#883f42)
+//
+//  BOTTOM ROW  (target user — covers y=218..261)
+//    Avatar   : x=64, y=220, size=32 (circular)
+//    Name     : x=102, y=233  (bold, white)
+//    Timestamp: x=102 + nameWidth + 5, y=232  (#72767d)
+//    Msg text : x=102, y=249  (#dcddde)
+
+const TEMPLATE_PATH = path.join(__dirname, "assets", "template.png");
+
+const POSITIONS = {
+  // backgrounds (colors sampled from the actual image)
+  topBg:    "#36393f",  // y=5..62
+  botBg:    "#46423c",  // y=218..261 (inside the bot embed area)
+
+  // top row
+  topAv:    { x: 13,  y: 18,  size: 34 },
+  topName:  { x: 56,  y: 30 },
+  topTime:  { y: 29 },
+  topCmd:   { x: 56,  y: 47 },
+  divider:  { y: 63,  h: 2,  color: "#883f42" },
+
+  // bottom row
+  botAv:    { x: 64,  y: 220, size: 32 },
+  botName:  { x: 102, y: 233 },
+  botTime:  { y: 232 },
+  botMsg:   { x: 102, y: 249 },
+};
+
+// ── Image generation ──────────────────────────────────────────────────────────
+async function generateNitroImage(message, targetUser, customText, isBoost) {
+  const template = await loadImage(TEMPLATE_PATH);
+  const W = template.width;   // 647
+  const H = template.height;  // 280
+
+  const canvas = createCanvas(W, H);
+  const ctx    = canvas.getContext("2d");
+
+  // 1. Draw the full template as the base
+  ctx.drawImage(template, 0, 0);
+
+  // ── Patch top sender row ─────────────────────────────────────────────────
+  ctx.fillStyle = POSITIONS.topBg;
+  ctx.fillRect(0, 5, W, 57);               // clear old sender row
+
+  // Fetch sender avatar
+  const senderAvatarUrl = message.author.displayAvatarURL({
+    extension: "png", size: 64, forceStatic: true,
+  });
+  const senderImg = await tryLoadAvatar(senderAvatarUrl);
+  if (senderImg) {
+    drawCircle(ctx, senderImg, POSITIONS.topAv.x, POSITIONS.topAv.y, POSITIONS.topAv.size);
   }
 
-  const avatarX = 20;
-  const avatarY = 20;
-  const avatarSize = 44;
+  // Sender name (use member display color if available)
+  const senderName = message.member?.displayName || message.author.username;
+  const nameColor  = message.member?.displayHexColor;
+  ctx.font      = "bold 13px sans-serif";
+  ctx.fillStyle = nameColor && nameColor !== "#000000" ? nameColor : "#ffffff";
+  ctx.fillText(senderName, POSITIONS.topName.x, POSITIONS.topName.y);
 
-  if (avatarImg) {
-    drawCircularImage(ctx, avatarImg, avatarX, avatarY, avatarSize);
-  } else {
-    ctx.fillStyle = isBoost ? "#ff73fa" : "#5865f2";
-    ctx.beginPath();
-    ctx.arc(avatarX + avatarSize / 2, avatarY + avatarSize / 2, avatarSize / 2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#fff";
-    ctx.font = "bold 18px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(username.charAt(0).toUpperCase(), avatarX + avatarSize / 2, avatarY + avatarSize / 2 + 7);
-    ctx.textAlign = "left";
-  }
-
-  const textX = avatarX + avatarSize + 10;
-
-  ctx.fillStyle = isBoost ? "#ff73fa" : "#7289da";
-  ctx.font = "bold 14px sans-serif";
-  ctx.fillText(username, textX, avatarY + 14);
-
-  const badgeW = 26;
-  const badgeH = 14;
-  const badgeX = textX + ctx.measureText(username).width + 5;
-  const badgeY = avatarY + 3;
-  ctx.fillStyle = "#5865f2";
-  roundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 3);
-  ctx.fill();
-  ctx.fillStyle = "#fff";
-  ctx.font = "bold 9px sans-serif";
-  ctx.fillText("BOT", badgeX + 5, badgeY + 10);
-
-  ctx.fillStyle = "#dcddde";
-  ctx.font = "bold 15px sans-serif";
-  const title = isBoost ? "You gifted a Nitro Boost!" : "You gifted a Nitro Classic subscription!";
-  ctx.fillText(title, textX, avatarY + 34);
-
-  ctx.fillStyle = "#b9bbbe";
-  ctx.font = "13px sans-serif";
-  const desc = text || (isBoost
-    ? "If you want to claim this gift for yourself, go right ahead. We won't judge :)"
-    : "If you want to claim this gift for yourself, go right ahead. We won't judge :)");
-
-  const maxDescWidth = W - textX - 110;
-  const words = desc.split(" ");
-  let line = "";
-  let descY = avatarY + 55;
-  for (const word of words) {
-    const test = line + word + " ";
-    if (ctx.measureText(test).width > maxDescWidth && line !== "") {
-      ctx.fillText(line.trim(), textX, descY);
-      line = word + " ";
-      descY += 17;
-      if (descY > H - 55) break;
-    } else {
-      line = test;
-    }
-  }
-  if (line.trim()) ctx.fillText(line.trim(), textX, descY);
-
-  const btnY = H - 50;
-  const btnW = 80;
-  const btnH = 26;
-  const btnColor = isBoost ? "#ff73fa" : "#5865f2";
-  ctx.fillStyle = btnColor;
-  roundedRect(ctx, textX, btnY, btnW, btnH, 4);
-  ctx.fill();
-  ctx.fillStyle = "#fff";
-  ctx.font = "bold 12px sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText("Open Gift", textX + btnW / 2, btnY + 17);
-  ctx.textAlign = "left";
-
+  // Sender timestamp
+  const senderNameWidth = ctx.measureText(senderName).width;
+  ctx.font      = "11px sans-serif";
   ctx.fillStyle = "#72767d";
-  ctx.font = "11px sans-serif";
-  ctx.fillText("Expires in 47 hours", textX, H - 14);
+  ctx.fillText(getTimestamp(), POSITIONS.topName.x + senderNameWidth + 6, POSITIONS.topTime.y);
 
-  const giftX = W - 110;
-  const giftY = (H - 90) / 2;
-  drawGiftBox(ctx, giftX, giftY, isBoost);
+  // Command text line
+  const cmdText = `${prefix}${isBoost ? "boost" : "classic"} ${targetUser.username} ${customText}`.trim();
+  ctx.font      = "13px sans-serif";
+  ctx.fillStyle = "#dcddde";
+  ctx.fillText(cmdText, POSITIONS.topCmd.x, POSITIONS.topCmd.y);
+
+  // Restore red divider
+  ctx.fillStyle = POSITIONS.divider.color;
+  ctx.fillRect(0, POSITIONS.divider.y, W, POSITIONS.divider.h);
+
+  // ── Patch bottom target user row ────────────────────────────────────────
+  ctx.fillStyle = POSITIONS.botBg;
+  ctx.fillRect(0, 218, W, 44);             // clear old target row
+
+  // Fetch target avatar
+  const targetImg = await tryLoadAvatar(targetUser.avatarUrl);
+  if (targetImg) {
+    drawCircle(ctx, targetImg, POSITIONS.botAv.x, POSITIONS.botAv.y, POSITIONS.botAv.size);
+  }
+
+  // Target username
+  ctx.font      = "bold 12px sans-serif";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(targetUser.username, POSITIONS.botName.x, POSITIONS.botName.y);
+
+  // Target timestamp
+  const targetNameWidth = ctx.measureText(targetUser.username).width;
+  ctx.font      = "11px sans-serif";
+  ctx.fillStyle = "#72767d";
+  ctx.fillText(getTimestamp(), POSITIONS.botName.x + targetNameWidth + 5, POSITIONS.botTime.y);
+
+  // Target message text (custom text from command)
+  ctx.font      = "13px sans-serif";
+  ctx.fillStyle = "#dcddde";
+  ctx.fillText(customText || "", POSITIONS.botMsg.x, POSITIONS.botMsg.y);
 
   return canvas.toBuffer("image/png");
 }
 
-async function resolveUser(message, usernameArg) {
-  if (!usernameArg) return null;
+// ── User resolution ───────────────────────────────────────────────────────────
+async function resolveUser(message, arg) {
+  if (!arg) return null;
 
-  const mentionMatch = usernameArg.match(/^<@!?(\d+)>$/);
-  if (mentionMatch) {
-    const userId = mentionMatch[1];
+  const mentionId = arg.match(/^<@!?(\d+)>$/)?.[1];
+  if (mentionId) {
     try {
-      const member = await message.guild.members.fetch(userId);
+      const member = await message.guild.members.fetch(mentionId);
       return {
         username: member.displayName,
         avatarUrl: member.user.displayAvatarURL({ extension: "png", size: 128, forceStatic: true }),
       };
-    } catch {
-      return null;
-    }
+    } catch { return null; }
   }
 
   try {
     await message.guild.members.fetch();
     const member = message.guild.members.cache.find(
       (m) =>
-        m.user.username.toLowerCase() === usernameArg.toLowerCase() ||
-        m.displayName.toLowerCase() === usernameArg.toLowerCase() ||
-        m.user.tag?.toLowerCase() === usernameArg.toLowerCase()
+        m.user.username.toLowerCase()   === arg.toLowerCase() ||
+        m.displayName.toLowerCase()     === arg.toLowerCase() ||
+        (m.user.tag || "").toLowerCase() === arg.toLowerCase()
     );
     if (member) {
       return {
@@ -246,61 +225,56 @@ async function resolveUser(message, usernameArg) {
         avatarUrl: member.user.displayAvatarURL({ extension: "png", size: 128, forceStatic: true }),
       };
     }
-  } catch {}
+  } catch { /* fall through */ }
 
+  // Unknown user — use a default avatar
   return {
-    username: usernameArg,
-    avatarUrl: `https://cdn.discordapp.com/embed/avatars/${Math.floor(Math.random() * 6)}.png`,
+    username: arg,
+    avatarUrl: `https://cdn.discordapp.com/embed/avatars/${Math.abs(arg.charCodeAt(0) % 6)}.png`,
   };
 }
 
-client.on("ready", () => {
+// ── Event handlers ────────────────────────────────────────────────────────────
+client.once("clientReady", () => {
   console.log(`Logged in as ${client.user.tag}`);
   console.log(`Prefix: ${prefix}`);
-  console.log(`Commands: ${prefix}boost [username] [text] | ${prefix}classic [username] [text]`);
+  console.log(`Commands: ${prefix}boost [user] [text]  |  ${prefix}classic [user] [text]`);
 });
 
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (!message.content.startsWith(prefix)) return;
 
-  const content = message.content.slice(prefix.length).trim();
+  const content  = message.content.slice(prefix.length).trim();
   const spaceIdx = content.indexOf(" ");
-  const command = spaceIdx === -1 ? content.toLowerCase() : content.slice(0, spaceIdx).toLowerCase();
-  const args = spaceIdx === -1 ? "" : content.slice(spaceIdx + 1).trim();
+  const command  = (spaceIdx === -1 ? content : content.slice(0, spaceIdx)).toLowerCase();
+  const args     = spaceIdx === -1 ? "" : content.slice(spaceIdx + 1).trim();
 
   if (command !== "boost" && command !== "classic") return;
 
-  const isBoost = command === "boost";
+  const isBoost   = command === "boost";
+  const parts     = args.split(" ");
+  const userArg   = parts[0] || "";
+  const customText = parts.slice(1).join(" ").trim();
 
-  const argParts = args.split(" ");
-  const usernameArg = argParts[0] || "";
-  const customText = argParts.slice(1).join(" ").trim();
-
-  if (!usernameArg) {
-    return message.reply(`Usage: \`${prefix}${command} [username or @mention] [optional text]\``);
+  if (!userArg) {
+    return message.reply(
+      `Usage: \`${prefix}${command} [username or @mention] [text]\``
+    );
   }
 
   try {
     await message.channel.sendTyping();
 
-    const user = await resolveUser(message, usernameArg);
-    if (!user) {
+    const targetUser = await resolveUser(message, userArg);
+    if (!targetUser) {
       return message.reply("Could not find that user.");
     }
 
-    const imageBuffer = await generateNitroImage(
-      user.avatarUrl,
-      user.username,
-      customText,
-      isBoost
-    );
+    const imageBuffer = await generateNitroImage(message, targetUser, customText, isBoost);
+    const attachment  = new AttachmentBuilder(imageBuffer, { name: "nitro.png" });
 
-    const attachment = new AttachmentBuilder(imageBuffer, { name: "nitro.png" });
-    await message.channel.send({
-      content: `${isBoost ? "🚀" : "💎"} **@${user.username}**`,
-      files: [attachment],
-    });
+    await message.channel.send({ files: [attachment] });
   } catch (err) {
     console.error("Error generating image:", err);
     message.reply("Something went wrong generating the image.");
