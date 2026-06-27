@@ -135,12 +135,12 @@ const TEXT_MENTION   = "#c9cdfb";
 const NITRO_BOX = path.join(__dirname, "assets", "nitro_box.png");
 
 async function generateNitroImage(message, targetUser, customText, isBoost) {
-  // ── Pre-load assets in parallel ──────────────────────────────────────────
+  // ── Pre-load assets ───────────────────────────────────────────────────────
   const nitroBoxImg = await loadImage(NITRO_BOX);
 
-  // Scale nitro box to fit TEXT_X … CW-16 (so TEXT_X left-aligned, width = CW - TEXT_X - 16)
-  const embedW    = CW - TEXT_X - 16;                             // 720
-  const embedH    = Math.round(embedW * nitroBoxImg.height / nitroBoxImg.width);
+  // Scale nitro box to fill the text column width (TEXT_X → CW-16)
+  const embedW = CW - TEXT_X - 16;                                    // 720
+  const embedH = Math.round(embedW * nitroBoxImg.height / nitroBoxImg.width);
 
   const senderAvatarUrl = message.author.displayAvatarURL({
     extension: "png", size: 128, forceStatic: true,
@@ -150,132 +150,153 @@ async function generateNitroImage(message, targetUser, customText, isBoost) {
     tryLoadAvatar(targetUser.avatarUrl, 128),
   ]);
 
-  // ── Measure dynamic layout ───────────────────────────────────────────────
-  //  Row 1 – sender command
-  const ROW1_Y    = 14;              // top of avatar
-  const ROW1_H    = 56;              // total height of sender row (avatar=40 + padding)
-
-  //  Divider
-  const DIV_Y     = ROW1_Y + ROW1_H + 2;  // 72
-
-  //  Row 2 – bot header ("Nitro Manager BOT" + "@mention")
-  const ROW2_Y    = DIV_Y + 10;     // 82
-  const BOT_NAME_Y = ROW2_Y + 18;   // 100 – baseline for bot name
-  const MENTION_Y  = BOT_NAME_Y + 20; // 120 – baseline for @mention
-
-  //  Embed (nitro box)
-  const EMBED_Y   = MENTION_Y + 10; // 130
-  const EMBED_BOT = EMBED_Y + embedH;
-
-  //  Row 3 – target user message
-  const ROW3_Y    = EMBED_BOT + 14;
-  const ROW3_NAME = ROW3_Y + 18;
-  const ROW3_MSG  = ROW3_NAME + 20;
-  const ROW3_BOT  = ROW3_MSG + 12;
-
-  const CH = ROW3_BOT + 14;         // canvas height
-
-  // ── Build canvas ─────────────────────────────────────────────────────────
-  const canvas = createCanvas(CW, CH);
-  const ctx    = canvas.getContext("2d");
-
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-
-  // Background
-  ctx.fillStyle = DISCORD_BG;
-  ctx.fillRect(0, 0, CW, CH);
-
-  const ts = getTimestamp();
-
-  // ════════ ROW 1 – Sender ════════════════════════════════════════════════
-  if (senderImg) {
-    clipCircle(ctx, senderImg, PAD_L, ROW1_Y, AV_W);
-  } else {
-    letterAvatar(ctx, (message.member?.displayName || message.author.username)[0], PAD_L, ROW1_Y, AV_W);
-  }
-
   const senderName  = message.member?.displayName || message.author.username;
   const senderColor = message.member?.displayHexColor;
   const nameColor   = senderColor && senderColor !== "#000000" ? senderColor : "#ffffff";
+  const cmdStr      = `${prefix}${isBoost ? "boost" : "classic"} ${targetUser.username} ${customText}`.trim();
+  const ts          = getTimestamp();
 
+  // ── Explicit, non-overlapping grid ───────────────────────────────────────
+  //
+  //  All measurements in pixels. "Name baseline" = y-coord passed to fillText.
+  //  Discord uses ~20px line-height for 14px text, ~16px for 11px text.
+  //
+  //  ┌─ MESSAGE 1 (sender) ──────────────────────────  y = 16 … 64  ─────┐
+  //  │  avatar     x=16  y=16  ⌀40                                       │
+  //  │  name base  x=64  y=31  (14px bold)  ← top of text ≈ y=17         │
+  //  │  timestamp  x=64+w+8  y=30  (11px)                                │
+  //  │  cmd text   x=64  y=52  (14px)       ← one line-height below name │
+  //  └───────────────────────────────────────────────────────────────────┘
+  //  divider  y=68  h=1
+  //  ┌─ MESSAGE 2 (Nitro Manager bot) ───────────────  y = 78 … ─────────┐
+  //  │  avatar     x=16  y=78  ⌀40                                       │
+  //  │  "Nitro Manager" base  x=64  y=93  (14px bold)                    │
+  //  │  BOT badge  x=64+nameW+6  badge-top=81                            │
+  //  │  timestamp  x=after badge  y=92  (11px)                           │
+  //  │  @mention   x=64  y=113  (14px)                                   │
+  //  │  embed      x=64  y=122  w=720  h=embedH                          │
+  //  └───────────────────────────────────────────────────────────────────┘
+  //  ┌─ MESSAGE 3 (target user) ──────────────────────  y=122+embedH+16  ┐
+  //  │  avatar     x=16  y=ROW3_AV                                       │
+  //  │  name base  x=64  y=ROW3_AV+15                                    │
+  //  │  msg text   x=64  y=ROW3_AV+35                                    │
+  //  └───────────────────────────────────────────────────────────────────┘
+
+  // Fixed y anchors
+  const M1_AV_Y   = 16;          // avatar top, message 1
+  const M1_NAME_Y = 31;          // name baseline, message 1
+  const M1_CMD_Y  = 52;          // command text baseline
+  const DIV_Y     = 68;          // red divider
+  const M2_AV_Y   = 78;          // avatar top, message 2 (bot)
+  const M2_NAME_Y = 93;          // bot name baseline
+  const M2_BADGE_TOP = 81;       // top of BOT badge (visually centred with name)
+  const M2_TS_Y   = 92;          // bot timestamp baseline
+  const M2_MENT_Y = 113;         // @mention baseline
+  const EMBED_Y   = 122;         // nitro box top
+  const EMBED_BOT = EMBED_Y + embedH;
+  const M3_AV_Y   = EMBED_BOT + 16;   // avatar top, message 3
+  const M3_NAME_Y = M3_AV_Y + 15;     // name baseline
+  const M3_TS_Y   = M3_NAME_Y - 1;
+  const M3_MSG_Y  = M3_AV_Y + 35;     // message text baseline
+
+  const CH = M3_MSG_Y + 22;           // canvas height
+
+  // ── Build canvas ──────────────────────────────────────────────────────────
+  const canvas = createCanvas(CW, CH);
+  const ctx    = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  ctx.fillStyle = DISCORD_BG;
+  ctx.fillRect(0, 0, CW, CH);
+
+  // ════════ MESSAGE 1 – Sender ══════════════════════════════════════════════
+  if (senderImg) {
+    clipCircle(ctx, senderImg, PAD_L, M1_AV_Y, AV_W);
+  } else {
+    letterAvatar(ctx, senderName[0], PAD_L, M1_AV_Y, AV_W);
+  }
+
+  // Name
   ctx.font      = "bold 14px sans-serif";
   ctx.fillStyle = nameColor;
-  ctx.fillText(senderName, TEXT_X, BOT_NAME_Y - 18);
+  ctx.fillText(senderName, TEXT_X, M1_NAME_Y);
 
+  // Timestamp (same line as name)
   ctx.font      = "11px sans-serif";
   ctx.fillStyle = TEXT_SECONDARY;
   const snW = ctx.measureText(senderName).width;
-  ctx.fillText(ts, TEXT_X + snW + 8, BOT_NAME_Y - 19);
+  ctx.fillText(ts, TEXT_X + snW + 8, M1_NAME_Y - 1);
 
-  // Command text
-  const cmdStr = `${prefix}${isBoost ? "boost" : "classic"} ${targetUser.username} ${customText}`.trim();
+  // Command text (one line below name)
   ctx.font      = "14px sans-serif";
   ctx.fillStyle = TEXT_PRIMARY;
-  ctx.fillText(cmdStr, TEXT_X, BOT_NAME_Y - 2);
+  ctx.fillText(cmdStr, TEXT_X, M1_CMD_Y);
 
-  // ════════ DIVIDER ════════════════════════════════════════════════════════
+  // ════════ DIVIDER ══════════════════════════════════════════════════════════
   ctx.fillStyle = "#da373c";
   ctx.fillRect(0, DIV_Y, CW, 1);
 
-  // "NEW" label on divider
-  ctx.font      = "bold 10px sans-serif";
-  ctx.fillStyle = "#da373c";
+  // "NEW" pill on the right of the divider
+  ctx.font = "bold 10px sans-serif";
   const newLabel = "NEW";
   const nlW      = ctx.measureText(newLabel).width;
   ctx.fillStyle  = DISCORD_BG;
-  ctx.fillRect(CW - nlW - 24, DIV_Y - 7, nlW + 16, 14);
+  ctx.fillRect(CW - nlW - 24, DIV_Y - 7, nlW + 18, 14);
   ctx.fillStyle  = "#da373c";
   ctx.textAlign  = "center";
-  ctx.fillText(newLabel, CW - nlW / 2 - 16, DIV_Y + 5);
+  ctx.fillText(newLabel, CW - nlW / 2 - 15, DIV_Y + 5);
   ctx.textAlign  = "left";
 
-  // ════════ ROW 2 – Bot header ═════════════════════════════════════════════
-  // Bot avatar (purple circle with nitro N icon)
-  letterAvatar(ctx, "N", PAD_L, ROW2_Y, AV_BOT, "#5865f2");
+  // ════════ MESSAGE 2 – Nitro Manager bot ══════════════════════════════════
+  letterAvatar(ctx, "N", PAD_L, M2_AV_Y, AV_BOT, "#5865f2");
 
-  // "Nitro Manager" name + BOT badge
+  // Bot name
   ctx.font      = "bold 14px sans-serif";
   ctx.fillStyle = "#ffffff";
-  ctx.fillText("Nitro Manager", TEXT_X, BOT_NAME_Y);
-  const nmW    = ctx.measureText("Nitro Manager").width;
-  drawBotBadge(ctx, TEXT_X + nmW + 6, BOT_NAME_Y - 11);
+  ctx.fillText("Nitro Manager", TEXT_X, M2_NAME_Y);
+  const nmW = ctx.measureText("Nitro Manager").width;
 
-  // Timestamp for bot
+  // BOT badge (vertically centred with the bot name text)
+  const badgeX = TEXT_X + nmW + 6;
+  drawBotBadge(ctx, badgeX, M2_BADGE_TOP);
+  const badgeConsumed = 28 + 6; // badge width + gap after it
+
+  // Bot timestamp (same baseline as bot name, after badge)
   ctx.font      = "11px sans-serif";
   ctx.fillStyle = TEXT_SECONDARY;
-  ctx.fillText(ts, TEXT_X + nmW + 6 + 34, BOT_NAME_Y - 1);
+  ctx.fillText(ts, badgeX + badgeConsumed, M2_TS_Y);
 
-  // @sender mention
+  // @mention (one line below bot name)
   ctx.font      = "14px sans-serif";
   ctx.fillStyle = TEXT_MENTION;
-  ctx.fillText(`@${senderName}`, TEXT_X, MENTION_Y);
+  ctx.fillText(`@${senderName}`, TEXT_X, M2_MENT_Y);
 
-  // ════════ NITRO BOX EMBED ════════════════════════════════════════════════
+  // ════════ NITRO BOX EMBED ═════════════════════════════════════════════════
   ctx.drawImage(nitroBoxImg, TEXT_X, EMBED_Y, embedW, embedH);
 
-  // ════════ ROW 3 – Target user message ════════════════════════════════════
+  // ════════ MESSAGE 3 – Target user ════════════════════════════════════════
   if (targetImg) {
-    clipCircle(ctx, targetImg, PAD_L, ROW3_Y, AV_W);
+    clipCircle(ctx, targetImg, PAD_L, M3_AV_Y, AV_W);
   } else {
-    letterAvatar(ctx, targetUser.username[0], PAD_L, ROW3_Y, AV_W, "#ed4245");
+    letterAvatar(ctx, targetUser.username[0], PAD_L, M3_AV_Y, AV_W, "#ed4245");
   }
 
-  // Target username (white, bold)
+  // Target name
   ctx.font      = "bold 14px sans-serif";
   ctx.fillStyle = "#ffffff";
-  ctx.fillText(targetUser.username, TEXT_X, ROW3_NAME);
+  ctx.fillText(targetUser.username, TEXT_X, M3_NAME_Y);
 
-  // Timestamp
+  // Target timestamp (same line)
   const tunW = ctx.measureText(targetUser.username).width;
   ctx.font      = "11px sans-serif";
   ctx.fillStyle = TEXT_SECONDARY;
-  ctx.fillText(ts, TEXT_X + tunW + 8, ROW3_NAME - 1);
+  ctx.fillText(ts, TEXT_X + tunW + 8, M3_TS_Y);
 
-  // Custom message text
+  // Target message text
   ctx.font      = "14px sans-serif";
   ctx.fillStyle = TEXT_PRIMARY;
-  ctx.fillText(customText || "", TEXT_X, ROW3_MSG);
+  ctx.fillText(customText || "", TEXT_X, M3_MSG_Y);
 
   return canvas.toBuffer("image/png");
 }
