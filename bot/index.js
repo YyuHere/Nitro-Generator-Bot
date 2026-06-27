@@ -113,10 +113,63 @@ function drawBotBadge(ctx, x, y) {
 function getTimestamp() {
   const d = new Date();
   let h = d.getHours();
-  const m   = String(d.getMinutes()).padStart(2, "0");
-  const ap  = h >= 12 ? "PM" : "AM";
+  const m  = String(d.getMinutes()).padStart(2, "0");
+  const ap = h >= 12 ? "PM" : "AM";
   h = h % 12 || 12;
   return `Today at ${h}:${m} ${ap}`;
+}
+
+// ── Expiry randomisation ──────────────────────────────────────────────────────
+const EXPIRY_POOL = [12, 15, 17, 21, 23, 26, 47];
+function randomExpiry() {
+  return EXPIRY_POOL[Math.floor(Math.random() * EXPIRY_POOL.length)];
+}
+
+// ── Gender-smart fallback avatar for unknown usernames ────────────────────────
+const MALE_NAMES = new Set([
+  "adam","alex","ali","ben","bob","brad","brian","charlie","chris","cole",
+  "dan","dave","david","derek","dylan","eli","eric","ethan","evan","frank",
+  "fred","gary","george","greg","henry","ian","jack","jake","james","jason",
+  "jay","jeff","john","jon","jonathan","jordan","josh","justin","kevin","kyle",
+  "leo","liam","logan","luke","mark","matt","max","michael","mike","nate",
+  "nathan","nick","noah","oliver","oscar","paul","peter","phil","ryan","sam",
+  "scott","sean","simon","steven","thomas","tim","tom","tyler","victor","will",
+  "william","zack","zach","ahmed","ahmad","ali","omar","hassan","yusuf","enes",
+  "burak","emre","mert","berk","can","cem","furkan","gokhan","kemal","serkan",
+]);
+const FEMALE_NAMES = new Set([
+  "abby","alice","alicia","allie","alyssa","amy","anna","ashley","bella",
+  "brittany","chloe","claire","crystal","diana","elena","ella","emily","emma",
+  "faith","grace","hannah","haley","helen","isabella","ivy","jade","jasmine",
+  "jessica","julia","kate","katie","kelly","kim","laura","lily","lisa","lucy",
+  "luna","madison","mia","michelle","molly","natalie","nicole","olivia","rachel",
+  "rebecca","riley","ruby","sarah","savannah","sierra","sofia","sophia","sophie",
+  "stella","tiffany","victoria","violet","zoe","fatma","selin","merve","ayse",
+  "elif","esra","irem","pinar","buse","zeynep","dilan","nisa","tugce","beyza",
+]);
+
+function detectGender(username) {
+  const lower = username.toLowerCase().replace(/[^a-z]/g, "");
+  if (MALE_NAMES.has(lower))   return "male";
+  if (FEMALE_NAMES.has(lower)) return "female";
+  // Try just the first word if name has underscores/dots
+  const first = lower.split(/[\s_.\-0-9]+/)[0];
+  if (MALE_NAMES.has(first))   return "male";
+  if (FEMALE_NAMES.has(first)) return "female";
+  return null; // unknown
+}
+
+async function getGenderedAvatar(username) {
+  const gender  = detectGender(username);
+  const index   = (Math.abs(username.charCodeAt(0) * 7 + username.length * 13) % 60) + 1;
+  const category = gender === "female" ? "women" : "men";  // default to men when unknown
+  const url = `https://randomuser.me/api/portraits/${category}/${index}.jpg`;
+  try {
+    const buf = await fetchBuf(url);
+    return await loadImage(buf);
+  } catch {
+    return null;
+  }
 }
 
 // ── Layout constants ──────────────────────────────────────────────────────────
