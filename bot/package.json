@@ -1,0 +1,13 @@
+{
+  "name": "nitro-proof-bot",
+  "version": "1.0.0",
+  "description": "Discord bot that generates fake nitro proof images",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.100",
+    "discord.js": "^14.26.4"
+  }
+}
