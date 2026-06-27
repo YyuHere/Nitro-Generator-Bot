@@ -153,7 +153,6 @@ async function generateNitroImage(message, targetUser, customText, isBoost) {
   const senderName  = message.member?.displayName || message.author.username;
   const senderColor = message.member?.displayHexColor;
   const nameColor   = senderColor && senderColor !== "#000000" ? senderColor : "#ffffff";
-  const cmdStr      = `${prefix}${isBoost ? "boost" : "classic"} ${targetUser.username} ${customText}`.trim();
   const ts          = getTimestamp();
 
   // ── Layout (top → bottom) ─────────────────────────────────────────────────
@@ -176,8 +175,7 @@ async function generateNitroImage(message, targetUser, customText, isBoost) {
   const M1_AV_Y   = 16;
   const M1_NAME_Y = 31;
   const M1_TS_Y   = 30;
-  const M1_CMD_Y  = 52;
-  const EMBED_Y   = 68;
+  const EMBED_Y   = 42;   // tucked right below the name/timestamp header (~10px gap)
   const EMBED_BOT = EMBED_Y + embedH;
 
   const M2_AV_Y   = EMBED_BOT + 20;
@@ -214,12 +212,7 @@ async function generateNitroImage(message, targetUser, customText, isBoost) {
   const snW = ctx.measureText(senderName).width;
   ctx.fillText(ts, TEXT_X + snW + 8, M1_TS_Y);
 
-  // Command text one line below name
-  ctx.font      = "14px sans-serif";
-  ctx.fillStyle = TEXT_PRIMARY;
-  ctx.fillText(cmdStr, TEXT_X, M1_CMD_Y);
-
-  // Nitro box embed directly below the command text
+  // Nitro box embed directly below the name/timestamp header
   ctx.drawImage(nitroBoxImg, TEXT_X, EMBED_Y, embedW, embedH);
 
   // ════════ MESSAGE 2 – Receiver (target user) ══════════════════════════════
